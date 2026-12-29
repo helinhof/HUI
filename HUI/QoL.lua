@@ -512,6 +512,22 @@ end
 ------------------------------------------------------------------------
 local copyBox
 
+-- Import paste buffer: the box itself holds at most 1 byte (so pasting 30 KB
+-- doesn't lag the client and can't be cut off); OnChar feeds every character
+-- of the paste into this table instead.
+local function FlushPaste(f)
+    if not f.pasteDirty then return end
+    f.pasteDirty = false
+    f.pasteDone = true
+    f.pasteText = f.pasteBuf and table.concat(f.pasteBuf) or ""
+    if f.eb then f.eb:SetText("") end
+end
+
+local function GetImportText(f)
+    FlushPaste(f)
+    return f.pasteText or ""
+end
+
 local function CopyBox()
     if copyBox then return copyBox end
     local f = CreateFrame("Frame", "HUICopyFrame", UIParent)
@@ -556,14 +572,64 @@ local function CopyBox()
     end)
     sf:SetScrollChild(eb)
     f.eb, f.sf = eb, sf
+    if eb.GetTextColor then
+        local r, g, b = eb:GetTextColor()
+        f.textR, f.textG, f.textB = r or 1, g or 1, b or 1
+    else
+        f.textR, f.textG, f.textB = 1, 1, 1
+    end
+
+    local status = sf:CreateFontString(nil, "OVERLAY")
+    A:SetFontPx(status, A.media.font, 12, "")
+    status:SetPoint("TOPLEFT", 4, -4)
+    status:SetPoint("TOPRIGHT", -4, -4)
+    status:SetJustifyH("LEFT")
+    status:SetJustifyV("TOP")
+    status:SetWordWrap(true)
+    status:SetTextColor(0.65, 0.65, 0.7)
+    status:Hide()
+    f.status = status
+
+    eb:SetScript("OnChar", function(self, c)
+        if f.mode ~= "import" then return end
+        local now = GetTime()
+        if f.pasteDone or (f.pasteLast and now - f.pasteLast > 0.5) then
+            f.pasteBuf, f.pasteText, f.pasteDone = {}, nil, false
+        end
+        f.pasteBuf = f.pasteBuf or {}
+        f.pasteBuf[#f.pasteBuf + 1] = c
+        f.pasteLast = now
+        f.pasteDirty = true
+    end)
+    f:SetScript("OnUpdate", function(self)
+        if self.mode ~= "import" or not self.pasteDirty then return end
+        if GetTime() - (self.pasteLast or 0) >= 0.5 then
+            FlushPaste(self)
+            self.status:SetText("Pasted " .. #(self.pasteText or "") .. " characters.\nClick Import to load them.")
+        end
+    end)
+    f:SetScript("OnHide", function(self)
+        self.mode = nil
+        self.pasteBuf, self.pasteText = nil, nil
+        self.pasteDirty, self.pasteDone, self.pasteLast = nil, nil, nil
+        if self.status then self.status:Hide() end
+    end)
+
     copyBox = f
     return f
 end
 
 function A:ShowCopy(title, text, single)
     local f = CopyBox()
+    f.mode = "copy"
+    f.pasteBuf, f.pasteText = nil, nil
+    f.pasteDirty, f.pasteDone, f.pasteLast = nil, nil, nil
     if f.importBtn then f.importBtn:Hide() end
     if f.colorBtn then f.colorBtn:Hide() end
+    f.status:Hide()
+    if f.eb.SetMaxBytes then f.eb:SetMaxBytes(0) end
+    f.eb:SetMaxLetters(0)
+    f.eb:SetTextColor(f.textR or 1, f.textG or 1, f.textB or 1, 1)
     f.hint:Show()
     f.title:SetText(title)
     f.text = text
@@ -789,49 +855,270 @@ end
 -- text to copy, and the same text pasted back to load them.
 ------------------------------------------------------------------------
 local SKIP = { barsToggledChars = true, msaaTried = true }   -- per character / per PC
+local LUA_KEYWORD = {}
+for w in ("and break do else elseif end false for function if in local nil not or repeat return then true until while"):gmatch("%S+") do
+    LUA_KEYWORD[w] = true
+end
 
-local function Ser(v, ind)
+local function NumStr(v)
+    if v ~= v then return "(0/0)" end
+    if v == math.huge then return "(1/0)" end
+    if v == -math.huge then return "(-1/0)" end
+    return tostring(v)
+end
+
+local function KeyStr(k)
+    if type(k) == "string" and k:match("^[%a_][%w_]*$") and not LUA_KEYWORD[k] then return k end
+    if type(k) == "number" then return "[" .. NumStr(k) .. "]" end
+    return "[" .. string.format("%q", k) .. "]"
+end
+
+-- Compact, single-line Lua table text (no indentation/newlines, short keys
+-- where possible). A profile goes from ~37 KB / 1400 lines to ~17 KB.
+local function Ser(v, top)
     local t = type(v)
     if t == "table" then
-        local keys = {}
+        local nums, strs = {}, {}
         for k in pairs(v) do
-            if type(k) == "string" or type(k) == "number" then keys[#keys + 1] = k end
+            local kt = type(k)
+            if kt == "string" then strs[#strs + 1] = k
+            elseif kt == "number" then nums[#nums + 1] = k end
         end
-        table.sort(keys, function(a, b)
-            if type(a) == type(b) then return a < b end
-            return type(a) == "number"
-        end)
-        local out = { "{\n" }
-        for _, k in ipairs(keys) do
-            if not (ind == "" and SKIP[k]) then
-                local key = type(k) == "number" and ("[" .. k .. "]") or ("[" .. string.format("%q", k) .. "]")
-                out[#out + 1] = ind .. "  " .. key .. " = " .. Ser(v[k], ind .. "  ") .. ",\n"
+        table.sort(nums)
+        table.sort(strs)
+        local seq = #nums > 0
+        for i = 1, #nums do if nums[i] ~= i then seq = false break end end
+        local out = { "{" }
+        if seq then
+            for i = 1, #nums do out[#out + 1] = Ser(v[i], false) .. "," end
+        else
+            for i = 1, #nums do
+                local k = nums[i]
+                out[#out + 1] = "[" .. NumStr(k) .. "]=" .. Ser(v[k], false) .. ","
             end
         end
-        out[#out + 1] = ind .. "}"
+        for i = 1, #strs do
+            local k = strs[i]
+            if not (top and SKIP[k]) then
+                out[#out + 1] = KeyStr(k) .. "=" .. Ser(v[k], false) .. ","
+            end
+        end
+        out[#out + 1] = "}"
         return table.concat(out)
     elseif t == "string" then
         return string.format("%q", v)
-    elseif t == "number" or t == "boolean" then
-        return tostring(v)
+    elseif t == "number" then
+        return NumStr(v)
+    elseif t == "boolean" then
+        return v and "true" or "false"
     end
     return "nil"
+end
+
+-- LZSS (4 KB window, 3..18 byte matches), base64. Pure Lua 5.1, no bit lib.
+local LZ_WIN, LZ_MIN, LZ_MAX = 4095, 3, 18
+local BITS = { 1, 2, 4, 8, 16, 32, 64, 128 }
+
+local function LZCompress(s)
+    local n = #s
+    if n == 0 then return "" end
+    local out, tokens = {}, {}
+    local flag, nbits = 0, 0
+    local function flush()
+        if nbits > 0 then
+            out[#out + 1] = string.char(flag) .. table.concat(tokens)
+            tokens, flag, nbits = {}, 0, 0
+        end
+    end
+    local function lit(b)
+        flag = flag + BITS[nbits + 1]
+        tokens[#tokens + 1] = string.char(b)
+        nbits = nbits + 1
+        if nbits == 8 then flush() end
+    end
+    local function match(dist, len)
+        local v = (dist - 1) * 16 + (len - 3)
+        tokens[#tokens + 1] = string.char(floor(v / 256), v % 256)
+        nbits = nbits + 1
+        if nbits == 8 then flush() end
+    end
+    local head, prev = {}, {}
+    local function hashAt(i)
+        local a, b, c = s:byte(i, i + 2)
+        if not c then return nil end
+        return (a * 251 + b * 31 + c) % 8191
+    end
+    local function insert(i)
+        local h = hashAt(i)
+        if h then prev[i] = head[h]; head[h] = i end
+    end
+    local i = 1
+    while i <= n do
+        local bestLen, bestDist = 0, 0
+        if i + 2 <= n then
+            local h = hashAt(i)
+            local cand, limit = head[h], 32
+            local maxLen = n - i + 1
+            if maxLen > LZ_MAX then maxLen = LZ_MAX end
+            local b1, b2, b3 = s:byte(i, i + 2)
+            while cand and i - cand <= LZ_WIN and limit > 0 do
+                if s:byte(cand) == b1 and s:byte(cand + 1) == b2 and s:byte(cand + 2) == b3 then
+                    local l = 3
+                    while l < maxLen and s:byte(cand + l) == s:byte(i + l) do l = l + 1 end
+                    if l > bestLen then
+                        bestLen, bestDist = l, i - cand
+                        if l == maxLen then break end
+                    end
+                end
+                cand = prev[cand]
+                limit = limit - 1
+            end
+        end
+        insert(i)
+        if bestLen >= LZ_MIN then
+            match(bestDist, bestLen)
+            for k = 1, bestLen - 1 do insert(i + k) end
+            i = i + bestLen
+        else
+            lit(s:byte(i))
+            i = i + 1
+        end
+    end
+    flush()
+    return table.concat(out)
+end
+
+local function LZDecompress(s)
+    local n = #s
+    local out, lenOut, pos = {}, 0, 1
+    while pos <= n do
+        local flags = s:byte(pos); pos = pos + 1
+        local bit = 1
+        while bit <= 128 and pos <= n do
+            if floor(flags / bit) % 2 == 1 then
+                local b = s:byte(pos)
+                if not b then return nil end
+                pos = pos + 1
+                lenOut = lenOut + 1
+                out[lenOut] = string.char(b)
+            else
+                local b1, b2 = s:byte(pos, pos + 1)
+                if not b2 then return nil end
+                local v = b1 * 256 + b2
+                local dist = floor(v / 16) + 1
+                local len = v % 16 + 3
+                pos = pos + 2
+                if dist > lenOut then return nil end
+                for _ = 1, len do
+                    lenOut = lenOut + 1
+                    out[lenOut] = out[lenOut - dist]
+                end
+                if lenOut > 4 * 1024 * 1024 then return nil end
+            end
+            bit = bit * 2
+        end
+    end
+    return table.concat(out)
+end
+
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64BYTE = {}
+for i = 1, #B64 do B64BYTE[B64:byte(i)] = i - 1 end
+
+local function B64Encode(s)
+    local out, n, i = {}, #s, 1
+    while i <= n do
+        local a, b, c = s:byte(i, i + 2)
+        local v1 = floor(a / 4)
+        local v2 = (a % 4) * 16 + (b and floor(b / 16) or 0)
+        if b then
+            local v3 = (b % 16) * 4 + (c and floor(c / 64) or 0)
+            if c then
+                local v4 = c % 64
+                out[#out + 1] = B64:sub(v1 + 1, v1 + 1) .. B64:sub(v2 + 1, v2 + 1) .. B64:sub(v3 + 1, v3 + 1) .. B64:sub(v4 + 1, v4 + 1)
+            else
+                out[#out + 1] = B64:sub(v1 + 1, v1 + 1) .. B64:sub(v2 + 1, v2 + 1) .. B64:sub(v3 + 1, v3 + 1) .. "="
+            end
+        else
+            out[#out + 1] = B64:sub(v1 + 1, v1 + 1) .. B64:sub(v2 + 1, v2 + 1) .. "=="
+        end
+        i = i + 3
+    end
+    return table.concat(out)
+end
+
+local function B64Decode(s)
+    if #s == 0 then return "" end
+    if #s % 4 ~= 0 then return nil end
+    local out, n, i = {}, #s, 1
+    while i <= n do
+        local c1, c2, c3, c4 = s:byte(i, i + 3)
+        local v1, v2 = B64BYTE[c1], B64BYTE[c2]
+        if not v1 or not v2 then return nil end
+        if c3 == 61 then
+            if c4 ~= 61 or i + 3 ~= n then return nil end
+            out[#out + 1] = string.char(v1 * 4 + floor(v2 / 16))
+        elseif c4 == 61 then
+            if i + 3 ~= n then return nil end
+            local v3 = B64BYTE[c3]
+            if not v3 then return nil end
+            out[#out + 1] = string.char(v1 * 4 + floor(v2 / 16), (v2 % 16) * 16 + floor(v3 / 4))
+        else
+            local v3, v4 = B64BYTE[c3], B64BYTE[c4]
+            if not v3 or not v4 then return nil end
+            out[#out + 1] = string.char(v1 * 4 + floor(v2 / 16), (v2 % 16) * 16 + floor(v3 / 4), (v3 % 4) * 64 + v4)
+        end
+        i = i + 4
+    end
+    return table.concat(out)
+end
+
+local PROFILE_TAG = "!HUI1!"
+
+local function EncodeProfile(src)
+    return PROFILE_TAG .. B64Encode(LZCompress(src))
+end
+
+local function DecodeProfile(text)
+    local at = text:find(PROFILE_TAG, 1, true)
+    if not at then return nil end
+    local payload = text:sub(at + #PROFILE_TAG):gsub("%s+", "")
+    if payload == "" or not payload:match("^[A-Za-z0-9+/=]+$") then return nil end
+    local comp = B64Decode(payload)
+    if not comp then return nil end
+    local body = LZDecompress(comp)
+    if not body or body:sub(1, 1) ~= "{" then return nil end
+    return body
+end
+
+local function ParseProfile(text)
+    if type(text) ~= "string" then return nil, "no settings found in the text" end
+    local body
+    if text:find(PROFILE_TAG, 1, true) then
+        body = DecodeProfile(text)
+        if not body then return nil, "the text is incomplete or damaged" end
+    else
+        local brace = text:find("{", 1, true)
+        if not brace then return nil, "no settings found in the text" end
+        body = text:sub(brace)
+    end
+    local fn = loadstring("return " .. body)
+    if not fn then return nil, "the text is incomplete or damaged" end
+    setfenv(fn, {})   -- data only: no access to anything
+    local ok, t = pcall(fn)
+    if not ok or type(t) ~= "table" then return nil, "the text is incomplete or damaged" end
+    return t
 end
 
 function A:ExportAll()
     local t = {}
     for k, v in pairs(HUIDB) do t[k] = v end
-    return "-- HUI settings (" .. (GetAddOnMetadata("HUI", "Version") or "?") .. ")\n" .. Ser(t, "")
+    return "-- HUI settings (" .. (GetAddOnMetadata("HUI", "Version") or "?") .. ")\n" .. EncodeProfile(Ser(t, true))
 end
 
 function A:ImportAll(text)
-    if type(text) ~= "string" or not text:find("{") then return false, "no settings found in the text" end
-    local body = text:sub(text:find("{"))
-    local fn, err = loadstring("return " .. body)
-    if not fn then return false, "the text is incomplete or damaged" end
-    setfenv(fn, {})   -- data only: no access to anything
-    local ok, t = pcall(fn)
-    if not ok or type(t) ~= "table" then return false, "the text is incomplete or damaged" end
+    local t, err = ParseProfile(text)
+    if not t then return false, err end
     local keep = {}
     for k in pairs(SKIP) do keep[k] = HUIDB[k] end
     wipe(HUIDB)
@@ -856,17 +1143,28 @@ function A:ShowImportAll()
     local f = CopyBox()
     f.title:SetText("Import HUI settings  (paste with Ctrl+V, then Import)")
     f.text, f.locked = "", false
+    f.mode = "import"
+    f.pasteBuf, f.pasteText = {}, nil
+    f.pasteDirty, f.pasteDone, f.pasteLast = false, false, nil
     f:SetHeight(300)
     f.eb:SetText("")
     f.eb:SetMaxLetters(0)
+    if f.eb.SetMaxBytes then f.eb:SetMaxBytes(1) end   -- only 1 byte kept in the editbox; OnChar buffers the rest
+    f.eb:SetTextColor(1, 1, 1, 0)
+    f.status:SetText("Paste exported settings here (Ctrl+V).")
+    f.status:Show()
     if not f.importBtn then
         f.importBtn = A:CreateButton(f, "Import", 90, 18, function()
-            local ok, err = A:ImportAll(f.eb:GetText())
+            local ok, err = A:ImportAll(GetImportText(f))
             if ok then
                 f:Hide()
                 StaticPopup_Show("HUI_IMPORT_DONE")
             else
                 A:Print("import failed: " .. tostring(err) .. ".")
+                if f.mode == "import" then
+                    f.status:SetText("Import failed: " .. tostring(err) .. ".\nPaste the export again (Ctrl+V).")
+                    f.eb:SetFocus()
+                end
             end
         end)
         f.importBtn:SetPoint("TOPRIGHT", -28, -6)
