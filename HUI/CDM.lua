@@ -41,6 +41,8 @@ local defaults = {
     auras = true,         -- your debuff on the target / your buff with time left
     auraBorder = true,    -- gold border while that aura is up
     procs = true,         -- built-in proc / reactive glows
+    showTrinkets = true,  -- equipped trinkets (slots 13 / 14) in a row under the icons
+    trinketProcIcon = true, -- while a trinket proc is up show the proc's picture
     glowType = "button",
     glowCustom = false,
     glowColor = { r = 0.95, g = 0.95, b = 0.32, a = 1 },
@@ -300,7 +302,7 @@ end
 -- Frames
 ------------------------------------------------------------------------
 local holder, power, swingBox, combo, runes
-local rows = { {}, {} }       -- icon buttons per row
+local rows = { {}, {}, {} }   -- icon buttons per row (3 = equipped trinkets)
 local spare = {}              -- icons not in use
 local plus = {}               -- "+" drop slots (edit mode)
 local swingBars = {}          -- "mh", "oh", "rg"
@@ -789,6 +791,7 @@ end
 ------------------------------------------------------------------------
 function CDM:Layout()
     if not holder then return end
+    CDM:RefreshTrinkets(true)   -- keep the trinket row in step with the equipped items
     CDM.iconGen = (CDM.iconGen or 0) + 1   -- icons repaint everything on their next update
     local db = A.db.cdm
     if not self.previewing then holder:SetScale(A.db.scale or 1) end
@@ -803,7 +806,8 @@ function CDM:Layout()
             for _, b in ipairs(rows[r]) do A:SetTemplate(b); b:SetBackdropColor(0, 0, 0, 1) end
             A:SetTemplate(plus[r]); plus[r]:SetBackdropColor(1, 1, 1, 0.06); plus[r]:SetBackdropBorderColor(0.4, 0.7, 1, 0.9)
         end
-        for r = 1, 2 do for _, b in ipairs(rows[r]) do b.fs, b.cs = nil, nil end end
+        for _, b in ipairs(rows[3]) do A:SetTemplate(b); b:SetBackdropColor(0, 0, 0, 1) end
+        for r = 1, 3 do for _, b in ipairs(rows[r]) do b.fs, b.cs = nil, nil end end
     end
     holder.atrPX = px
     -- spacing 0: neighbours overlap by one pixel, so touching borders share a
@@ -814,10 +818,14 @@ function CDM:Layout()
     local L = self:GetLayout() or { {}, {} }
     local n1, n2 = #L[1], #L[2]
     local editing = self.editing
+    local trinkets = CDM:TrinketEntries(L)   -- automatic row of equipped trinkets
+    local n3 = #trinkets
 
     local w1 = n1 > 0 and (n1 * S1 + (n1 - 1) * g) or 0
     local w2 = n2 > 0 and (n2 * S2 + (n2 - 1) * g) or 0
-    local W = (n1 > 0 and w1) or (n2 > 0 and w2) or (6 * S1 + 5 * g)
+    local w3 = n3 > 0 and (n3 * S2 + (n3 - 1) * g) or 0
+    local W = max(w1, w2, w3)
+    if W <= 0 then W = 6 * S1 + 5 * g end
     holder:SetWidth(W)
 
     -- power bar (its top edge is the module's top edge)
@@ -880,6 +888,25 @@ function CDM:Layout()
         end
     end
 
+    -- the automatic trinket row: not part of the layout, it follows the
+    -- equipped trinkets; icons come from the spare pool and go back there
+    local tr = rows[3]
+    for i = 1, n3 do
+        local b = tr[i]
+        if not b then
+            b = tremove(spare, 1)
+            if b then b.ax, b.ay, b.tx, b.ty = nil, nil, nil, nil else b = CreateIcon() end
+            tr[i] = b
+        end
+    end
+    for i = #tr, n3 + 1, -1 do
+        local b = tremove(tr, i)
+        A.Glow.Stop(b); b.glowing = nil
+        b.entry, b.ax, b.ay, b.tx, b.ty = nil, nil, nil, nil, nil
+        b:Hide()
+        tinsert(spare, b)
+    end
+
     local function placeRow(r, list, S, n, w, top)
         local x0 = A:Snap(holder, (W - (n > 0 and w or S)) / 2)
         if r == 1 and n > 0 then x0 = 0 end
@@ -890,7 +917,7 @@ function CDM:Layout()
             b.row, b.index = r, i
             b:SetWidth(S); b:SetHeight(S)
             local x, y = x0 + (i - 1) * (S + g), -top
-            if b.ax and b:IsShown() and (b.ax ~= x or b.ay ~= y) then
+            if r ~= 3 and b.ax and b:IsShown() and (b.ax ~= x or b.ay ~= y) then
                 b.tx, b.ty = x, y          -- slides there (CDM:Animate)
                 CDM.animating = true
             else
@@ -910,19 +937,19 @@ function CDM:Layout()
             if b.fs ~= fs then b.fs = fs; SetFont(b.text, fs) end
             if b.cs ~= cs then b.cs = cs; b.countFs = nil end
             CDM:SetEntry(b, list[i])
-            b:EnableMouse(editing and true or false)
+            b:EnableMouse(editing and r <= 2 and true or false)
             b:Show()
         end
-        -- edit mode: a "+" slot after the row
+        -- edit mode: a "+" slot after the row (the trinket row isn't edited)
         local p = plus[r]
-        if editing then
+        if editing and p then
             p:SetWidth(S); p:SetHeight(S)
             p:ClearAllPoints()
             local px0 = n > 0 and (x0 + n * (S + g)) or x0
             p:SetPoint("TOPLEFT", holder, "TOPLEFT", px0, -top)
             SetFont(p.text, max(10, floor(S * 0.6)))
             p:Show()
-        else
+        elseif p then
             p:Hide()
         end
     end
@@ -937,6 +964,10 @@ function CDM:Layout()
         y = y + S2 + g
     else
         placeRow(2, L[2], S2, 0, 0, y)
+    end
+    if n3 > 0 then
+        placeRow(3, trinkets, S2, n3, w3, y)
+        y = y + S2 + g
     end
     holder:SetHeight(max(px, y - g))
 
@@ -1231,7 +1262,11 @@ function CDM:SetEntry(b, e)
     end
     if e.t == "item" then
         b.spellName = nil
-        b.icon:SetTexture(GetItemIcon(e.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
+        local icon = GetItemIcon(e.id)
+        local tex = icon or "Interface\\Icons\\INV_Misc_QuestionMark"
+        b.texMissing = icon == nil
+        b.baseTex, b.shownTex = tex, tex
+        b.icon:SetTexture(tex)
         b.uDesat, b.uR = nil, nil
         b.autoAura = GetItemSpell(e.id)
     else
@@ -1268,6 +1303,7 @@ local anyTarget = {}   -- every debuff on the target, whoever cast it
 local anyPlayer = {}   -- every buff on you, whoever cast it (Horn of Winter)
 -- your auras from EXACT_AURA_IDS, by spell id (same layout as myAuras)
 local myById = { target = {}, player = {}, pet = {} }
+CDM.playerById = myById.player   -- every helpful aura on the player, by spell id (trinket procs)
 local exactWatch = {}
 for _, id in pairs(EXACT_AURA_IDS) do exactWatch[id] = true end
 local function Keep(into, key, n, c, d, x, t)
@@ -1275,16 +1311,20 @@ local function Keep(into, key, n, c, d, x, t)
     if not o then o = {}; into[key] = o end
     if not o.n or (x or 0) > (o.x or 0) then o.n, o.c, o.d, o.x, o.t = n, c, d, x, t end
 end
-local function ScanMine(unit, filter, into, all, byId)
+local function ScanMine(unit, filter, into, all, byId, allIds)
     for _, v in pairs(into) do v.n = nil end
     if all then for _, v in pairs(all) do v.n = nil end end
     for _, v in pairs(byId) do v.n = nil end
+    if allIds and allIds ~= byId then for _, v in pairs(allIds) do v.n = nil end end
     if not UnitExists(unit) then return end
     -- every aura, not just the first 40: a raid boss easily carries 40+
     -- debuffs from 25 players, and yours could sit past slot 40
     for i = 1, 255 do
         local n, _, t, c, _, d, x, caster, _, _, sid = UnitAura(unit, i, filter)
         if not n then break end
+        -- allIds: every helpful aura on the player by spell id, whoever the
+        -- game credits for it (item proc buffs aren't always cast by you)
+        if sid and allIds then Keep(allIds, sid, n, c, d, x, t) end
         if caster and MINE[caster] then
             Keep(into, n, n, c, d, x, t)
             if sid and exactWatch[sid] then Keep(byId, sid, n, c, d, x, t) end
@@ -1294,7 +1334,7 @@ local function ScanMine(unit, filter, into, all, byId)
 end
 local function ScanMyAuras()
     ScanMine("target", "HARMFUL", myAuras.target, anyTarget, myById.target)
-    ScanMine("player", "HELPFUL", myAuras.player, anyPlayer, myById.player)
+    ScanMine("player", "HELPFUL", myAuras.player, anyPlayer, myById.player, myById.player)
     ScanMine("pet", "HELPFUL", myAuras.pet, nil, myById.pet)
 end
 -- your aura from one exact spell id (EXACT_AURA_IDS)
@@ -1571,8 +1611,26 @@ local function UpdateIcon(b, now)
         b.text.huiTxt, b.count.huiTxt = nil, nil
     end
     local start, dur, enable, usable, noPower, inRange, known, count
+    local trinket
     local hasTarget = UnitExists("target")
-    if e.t == "item" then
+    if e.trinket then
+        -- equipped trinket in the automatic row: proc buff / internal cooldown
+        trinket = CDM:TrinketProbe(e.id, e.trinket, now)
+    elseif e.t == "item" then
+        -- an equipped trinket that is one of the layout's own icons gets the
+        -- same proc / internal cooldown tracking
+        local slot = CDM:TrinketSlot(e.id)
+        if slot then trinket = CDM:TrinketProbe(e.id, slot, now) end
+    end
+    if trinket then
+        known = trinket.known
+        usable = true
+        start, dur, enable = trinket.start, trinket.dur, trinket.enable
+        if b.texMissing then   -- item info arrived after the row was laid out
+            local tex = GetItemIcon(e.id)
+            if tex then b.texMissing = nil; b.baseTex, b.shownTex = tex, nil end
+        end
+    elseif e.t == "item" then
         start, dur, enable = GetItemCooldown(e.id)
         usable = IsUsableItem(e.id)
         if hasTarget then inRange = IsItemInRange(e.id, "target") end
@@ -1621,6 +1679,10 @@ local function UpdateIcon(b, now)
         aura, aCount, aDur, aExp, aWhere, aTex = FindAuraById(b.exactAura, e.noPet)
     elseif known and e.aura ~= "none" and b.trackNames and b.trackNames[1] then
         aura, aCount, aDur, aExp, aWhere, aTex = FindAura(b.trackNames, e.anyCaster, e.newest, e.noPet, e.byName)
+    end
+    if trinket and trinket.procActive then
+        -- the trinket's proc aura, matched by spell id (TrinketCDs logic)
+        aura, aCount, aDur, aExp, aWhere, aTex = trinket.procName, trinket.stacks, trinket.procDur, trinket.procEnd, "player", trinket.procIcon
     end
     -- a spell on cooldown shows its cooldown, not the debuff it left on the
     -- target (Aimed Shot, Mortal Strike, Black Arrow...). Buffs on you / your
@@ -1703,7 +1765,7 @@ local function UpdateIcon(b, now)
         end
         SetTxt(b.count, txt)
     else
-        SetTxt(b.count, c and (c > 1 or e.t == "item" or e.countAlways) and c or "")
+        SetTxt(b.count, c and (c > 1 or (e.t == "item" and not e.trinket) or e.countAlways) and c or "")
     end
 
     -- base look: only something you can press now is in colour. On cooldown
@@ -1748,6 +1810,7 @@ local function UpdateIcon(b, now)
         end
         if not glow and reactiveByName[b.spellName] and usable and not onCD then glow = true end
     end
+    if trinket and trinket.procActive and e.procs ~= false and db.procs then glow = true end
 
     local glowOOC, glowCD = false, false
     -- your conditions, in order (later ones win)
@@ -1781,11 +1844,18 @@ local function UpdateIcon(b, now)
         end
     end
 
+    -- a trinket's proc buff glows while it is up, even though its internal
+    -- cooldown is running at the same time
+    if trinket and trinket.procActive then glowCD = true end
+
     -- the picture: Heroic Strike shows Cleave's while Cleave is queued; an
-    -- icon tracking the newest of several debuffs shows that debuff's
-    if b.baseTex and ((b.spellName and b.spellName == HEROIC) or e.newest or e.byName) then
+    -- icon tracking the newest of several debuffs shows that debuff's; a
+    -- trinket shows its proc buff's picture while the proc is up (if enabled)
+    if b.baseTex and ((b.spellName and b.spellName == HEROIC) or e.newest or e.byName or trinket) then
         local tex = b.baseTex
-        if e.newest or e.byName then
+        if trinket then
+            if trinket.procActive and db.trinketProcIcon ~= false and trinket.procIcon then tex = trinket.procIcon end
+        elseif e.newest or e.byName then
             if aura and aTex then tex = aTex end
         elseif CLEAVE and UnitAffectingCombat("player") and NextSwingQueued() == CLEAVE then
             tex = GetSpellTexture(CLEAVE) or tex
@@ -2009,7 +2079,7 @@ function CDM:UpdateAll()
     end
     PowerUpdate()
     ComboUpdate()
-    for r = 1, 2 do
+    for r = 1, 3 do
         for _, b in ipairs(rows[r]) do
             if b:IsShown() then UpdateIcon(b, now) end
         end
@@ -3723,12 +3793,16 @@ function A:BuildCDM()
         "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED",
         "CHARACTER_POINTS_CHANGED", "UNIT_ENTERED_VEHICLE", "UNIT_EXITED_VEHICLE", "PLAYER_LEVEL_UP",
         "COMPANION_UPDATE", "ACTIONBAR_SLOT_CHANGED", "UNIT_COMBO_POINTS", "UPDATE_SHAPESHIFT_FORM",
+        "PLAYER_EQUIPMENT_CHANGED", "UNIT_INVENTORY_CHANGED",
     }) do pcall(ev.RegisterEvent, ev, e) end
     ev:SetScript("OnEvent", A:PerfWrap("Cooldown manager: events", function(_, event, unit)
         if (event == "UNIT_AURA" or event == "UNIT_HEALTH") and unit ~= "player" and unit ~= "target" and unit ~= "pet" then return end
         -- power events of other units (party / raid / target mana ...) change nothing here
         if unit and unit ~= "player" and unit ~= "target" and unit ~= "pet" and unit ~= "vehicle"
             and event:find("^UNIT_") then return end
+        if event == "PLAYER_EQUIPMENT_CHANGED" or event == "UNIT_INVENTORY_CHANGED" then
+            CDM:RefreshTrinkets()   -- the trinket row follows the equipped trinkets
+        end
         if event == "UNIT_AURA" or event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_ENTERING_WORLD"
             or event == "UNIT_ENTERED_VEHICLE" or event == "UNIT_EXITED_VEHICLE" then
             CDM.auraDirty = true
@@ -3741,7 +3815,10 @@ function A:BuildCDM()
             or event == "CHARACTER_POINTS_CHANGED" or event == "UNIT_ENTERED_VEHICLE" or event == "UNIT_EXITED_VEHICLE"
             or event == "PLAYER_LEVEL_UP" then
             playerGUID, playerName = UnitGUID("player"), UnitName("player")
-            if event == "PLAYER_ENTERING_WORLD" then queueDirty = true end
+            if event == "PLAYER_ENTERING_WORLD" then
+                queueDirty = true
+                CDM:RefreshTrinkets(true)
+            end
             CDM:UpdateVisibility()
             CDM:Layout()
         elseif event == "UPDATE_SHAPESHIFT_FORM" or (event == "UNIT_DISPLAYPOWER" and unit == "player") then
@@ -3751,7 +3828,7 @@ function A:BuildCDM()
         elseif event == "SPELLS_CHANGED" then
             queueDirty = true
             CDM.meleeRangeName = nil
-            for r = 1, 2 do for _, b in ipairs(rows[r]) do if b.entry then CDM:SetEntry(b, b.entry) end end end
+            for r = 1, 3 do for _, b in ipairs(rows[r]) do if b.entry then CDM:SetEntry(b, b.entry) end end end
             if CDM.picker and CDM.picker:IsVisible() then CDM.spellList = SpellList(); CDM:RefreshPicker() end
         end
         dirty = true
@@ -3787,6 +3864,7 @@ function A:BuildCDM()
         CDM:UpdateVisibility()
     end)
 
+    CDM:RefreshTrinkets(true)
     CDM:UpdateVisibility()
     CDM:Layout()
 end
