@@ -1,4 +1,4 @@
--- HUI - Unit frames (player, target, focus, pet)
+-- HUI - Unit frames (player, target, target of target, focus, pet)
 
 local A = HUI
 local floor, pairs, ipairs = math.floor, pairs, ipairs
@@ -606,7 +606,7 @@ function A:CreateUnitFrame(key, unit, cfg)
 
     local px = self:PX(f)
     -- power bars are optional; their thickness is in screen pixels (Unit Frames)
-    local ph = (self.db.showPower and (cfg.power or 0) > 0) and math.max(1, self.db.powerHeight or 1) * px or 0
+    local ph = ((self.db.showPower or cfg.ownPower) and (cfg.power or 0) > 0) and math.max(1, self.db.powerHeight or 1) * px or 0
     local health = self:StatusBar(f)
     health:SetPoint("TOPLEFT", px, -px)
     health:SetPoint("TOPRIGHT", -px, -px)
@@ -736,10 +736,13 @@ function A:BuildUnitFrames()
         blacklist = true, hideOption = "hidePlayerDebuffs",
     })
 
+    -- the separate target of target frame replaces the old "» ToT" text in
+    -- the target's name; the text stays available as its own option
+    local showTT = self.db.showTargetTarget ~= false
     local target = self:CreateUnitFrame("Target", "target", {
         width = 220, height = 38, power = 5, fontSize = 13,
         hpFormat = "both", showLevel = true, nameLen = 22,
-        twoLine = true, totName = true, powerPct = true,
+        twoLine = true, totName = self.db.totInTargetName == true, powerPct = true,
     })
     local half = math.floor(220 / 2 / (AS + 1))
     local rows = math.max(1, math.floor(self.db.targetAuraRows or 1))   -- rows grow upwards
@@ -756,6 +759,17 @@ function A:BuildUnitFrames()
         point = "BOTTOMRIGHT", relPoint = "TOPRIGHT", x = 0, y = 1, growX = -1,
         mouse = true, showTime = true, enemyOnly = true,
     })
+
+    -- target of target: its own compact frame, right of the target by default
+    -- (Unit Frames > Target of target; the power bar has its own switch)
+    if showTT then
+        self:CreateUnitFrame("TargetTarget", "targettarget", {
+            width = self.db.totWidth or 120, height = self.db.totHeight or 22,
+            power = (self.db.totPower ~= false) and 5 or 0, ownPower = true,
+            fontSize = self.db.totFontSize or 11, hpFormat = self.db.totHealthText or "pct",
+            nameLen = 12,
+        })
+    end
 
     local focus = self:CreateUnitFrame("Focus", "focus", {
         width = 170, height = 30, power = 3, fontSize = 12,
@@ -820,6 +834,30 @@ function A:BuildUnitFrames()
                     f:SetPoint(p[1], UIParent, p[2], p[3], p[4])
                 else
                     f:SetPoint("TOPLEFT", A.units.Player, "BOTTOMLEFT", 0, -A:PX(A.units.Player))
+                end
+            end)
+        elseif key == "Target" then
+            -- moving the target carries the target-of-target frame along (while
+            -- that one has no saved spot of its own)
+            self:RegisterMover(key, f, key, function(p)
+                A:AlignPoint(f, p[1], UIParent, p[2], A:Snap(f, p[3]), A:Snap(f, p[4]))
+                local tt = A.units.TargetTarget
+                if tt then
+                    A:ApplyPosition("TargetTarget", tt)
+                    local tm = A.movers.TargetTarget
+                    if tm and tm:IsShown() and tm.PlaceMe then tm:PlaceMe(tm) end
+                end
+            end)
+        elseif key == "TargetTarget" then
+            -- default: 1px right of the target frame, vertically centred;
+            -- dragged in unlock mode it keeps its own position
+            self:RegisterMover(key, f, "Target of target", function(p)
+                local t = A.units.Target
+                if A.db.positions.TargetTarget or not t then
+                    A:AlignPoint(f, p[1], UIParent, p[2], A:Snap(f, p[3]), A:Snap(f, p[4]))
+                else
+                    f:ClearAllPoints()
+                    f:SetPoint("LEFT", t, "RIGHT", A:PX(t), 0)
                 end
             end)
         else
@@ -942,14 +980,18 @@ ev:SetScript("OnEvent", A:PerfWrap("Unit frames: events", function(self, event, 
         end
     elseif event == "PLAYER_TARGET_CHANGED" then
         UpdateKey("Target")
+        UpdateKey("TargetTarget")
         UpdateRaidBorders()
     elseif event == "PLAYER_FOCUS_CHANGED" then
         UpdateKey("Focus")
     elseif event == "INSTANCE_ENCOUNTER_ENGAGE_UNIT" then
         for i = 1, 4 do UpdateKey("Boss" .. i) end
     elseif event == "UNIT_TARGET" then
-        -- the target's target changed: redraw "Name » ToT"
-        if unit == "target" and A.units.Target and A.units.Target:IsVisible() then A:UpdateName(A.units.Target) end
+        -- the target's target changed: redraw "Name » ToT" and the ToT frame
+        if unit == "target" then
+            if A.units.Target and A.units.Target:IsVisible() then A:UpdateName(A.units.Target) end
+            UpdateKey("TargetTarget")
+        end
     elseif event == "UNIT_PET" then
         if unit == "player" then UpdateKey("Pet") end
         for f in pairs(A.allFrames) do
@@ -1002,8 +1044,11 @@ ticker:SetScript("OnUpdate", A:PerfWrap("Unit frames: ticker", function(self, el
     if elapsedToT >= 0.25 then
         elapsedToT = 0
         -- NPC target switches don't always fire UNIT_TARGET: refresh "» ToT"
+        -- and the target of target frame's name
         local t = A.units.Target
         if t and t:IsVisible() and UnitExists("target") then A:UpdateName(t) end
+        local tt = A.units.TargetTarget
+        if tt and tt:IsVisible() and UnitExists("targettarget") then A:UpdateName(tt) end
     end
 end))
 
