@@ -13,6 +13,7 @@ Castbar.lua
 Glow.lua
 CDMDefaults.lua
 CDM.lua
+CDMTrinkets.lua
 Raid.lua
 Party.lua
 Buffs.lua

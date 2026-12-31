@@ -1061,6 +1061,12 @@ local PAGES = {
             local list = CDM:CreatePicker(c, INNER_W)
             list.searchText = "Spell list"
             c:Add(list, "full")
+
+            local tc = NewCard(p, "Trinkets", "The two equipped trinkets in a row under the icon rows, updated automatically when you swap them: on-use cooldown, the time left on the buff a trinket procs (with its stacks), then the proc's internal cooldown. A trinket that is already in one of your two rows isn't repeated. Proc data from TrinketCDs.")
+            tc:Add(Check(tc, "Show equipped trinkets", function() return d.showTrinkets ~= false end, function(v) d.showTrinkets = v; Upd() end,
+                "Equipped trinkets (slots 13 and 14) in their own row under the bottom row, at the bottom row's icon size."))
+            tc:Add(Check(tc, "Proc icon while the proc is up", function() return d.trinketProcIcon ~= false end, function(v) d.trinketProcIcon = v end,
+                "While a trinket's proc buff is active the icon shows the buff's picture instead of the trinket's."))
         end
 
         local c = NewCard(p, "Appearance", "Unlock UI to move it in game (right-click its box there to put it back between the frames).")
